@@ -1,12 +1,11 @@
 import pandas as pd
 import numpy as np
-import torch
 import os
 
-script_dir = os.path.dirname(os.path.abspath(__file__))
 
 
-df = pd.read_csv(os.path.join(script_dir, "abrahamson_silva_kamai_2014.csv"))
+
+df = pd.read_csv("abrahamson_silva_kamai_2014.csv"))
 df = df.iloc[:-2]
 
 
@@ -39,14 +38,3 @@ def get_nonlinear_site_term_numpy(Sa1180, V1, Vs30, a10, b, n, c, v_lin):
     return amplification_term
 
 
-def get_nonlinear_site_term_torch(Sa1180, V1, Vs30, a10, b, n, c, v_lin):
-
-    Vs30_ratio = torch.minimum(Vs30, torch.tensor(V1)) / v_lin
-
-    linear_term = (a10 + b * n) * torch.log(Vs30_ratio)
-
-    nonlinear_term = a10 * torch.log(Vs30_ratio) - b * torch.log(Sa1180 + c) + b * torch.log(Sa1180 + c * (Vs30_ratio**n))
-
-    amplification_term = (Vs30 >= v_lin) * linear_term + (Vs30 < v_lin) * nonlinear_term
-
-    return amplification_term
