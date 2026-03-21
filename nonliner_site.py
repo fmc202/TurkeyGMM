@@ -5,7 +5,7 @@ import os
 
 
 
-df = pd.read_csv("abrahamson_silva_kamai_2014.csv"))
+df = pd.read_csv("abrahamson_silva_kamai_2014.csv")
 df = df.iloc[:-2]
 
 
