@@ -1,0 +1,6 @@
+# Model and command-line example
+numpy
+
+# Notebook
+jupyterlab
+ipykernel
