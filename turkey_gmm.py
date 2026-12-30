@@ -1,6 +1,7 @@
 """Regional ASK14 and nonergodic spectral acceleration for Türkiye.
 
-Rrup is the rupture distance (km). Zhyp is the hypocentral depth (km), not Ztor.
+Rrup is the closest distance to the rupture surface (km), not Repi.
+Zhyp is the hypocentral depth (km), not Ztor.
 """
 import csv
 from functools import lru_cache
@@ -29,10 +30,10 @@ def _period(period):
     return t
 
 
-@lru_cache(maxsize=2)
-def _spatial(t):
+@lru_cache(maxsize=4)
+def _spatial(t, folder="."):
     name = "sa" + format(t, "g").replace(".", "_") + "s.npz"
-    with np.load(_FOLDER / name, allow_pickle=False) as data:
+    with np.load(_FOLDER / folder / name, allow_pickle=False) as data:
         return dict(data)
 
 
@@ -85,7 +86,8 @@ def _effect(kind, p, data, lon, lat, ids):
     return p[kind + "_variance"] * (np.exp(-distance / (2*p[kind + "_length_deg"])) @ weights)
 
 
-def _cell(data, ex, ey, sx, sy, distance):
+def _cell_segments(data, ex, ey, sx, sy, distance):
+    # Return the row, column and length (km) of each path segment.
     # Split the straight line at grid crossings. Scale each fraction by Rrup.
     x, y = data["lon_edges"], data["lat_edges"]
     if not (x[0] <= ex <= x[-1] and x[0] <= sx <= x[-1]
@@ -101,11 +103,16 @@ def _cell(data, ex, ey, sx, sy, distance):
     mid = (t[1:] + t[:-1]) / 2
     i = np.clip(np.searchsorted(x, ex + dx*mid, side="right") - 1, 0, len(x)-2)
     j = np.clip(np.searchsorted(y, ey + dy*mid, side="right") - 1, 0, len(y)-2)
-    return distance * (np.diff(t) @ data["cell"][j, i])
+    return j, i, distance * np.diff(t)
 
 
-def _velocity(p, paths, ex, ey, sx, sy, r):
-    x, y, a, b, dist, weights = paths.T
+def _cell(data, *path):
+    j, i, length = _cell_segments(data, *path)
+    return length @ data["cell"][j, i]
+
+
+def _velocity_kernel(p, paths, ex, ey, sx, sy, r):
+    x, y, a, b, dist = paths.T
     dx, dy = ex - sx, ey - sy
     u, v = a - x, b - y
     norm = np.sqrt(dx*dx + dy*dy)
@@ -118,9 +125,12 @@ def _velocity(p, paths, ex, ey, sx, sy, r):
          * np.sin((np.radians(sx)-np.radians(x))/2)**2)
     h = np.clip(h, 0, 1)
     separation = 2 * 6373 * np.arctan2(np.sqrt(h), np.sqrt(1-h))
-    kernel = np.exp(-separation/p["rho-ss"] - angle/p["rho-theta"]
-                    - np.abs(r-dist)/p["rho-rrup"])
-    return p["signal-sigma"]**2 * (kernel @ weights)
+    return p["signal-sigma"]**2 * np.exp(-separation/p["rho-ss"] - angle/p["rho-theta"]
+                                         - np.abs(r-dist)/p["rho-rrup"])
+
+
+def _velocity(p, paths, *path):
+    return _velocity_kernel(p, paths[:, :5], *path) @ paths[:, 5]
 
 
 def nonergodic(period, M, Rrup, Vs30, Zhyp, EpiLon, EpiLat, STLon, STLat,
@@ -143,3 +153,89 @@ def nonergodic(period, M, Rrup, Vs30, Zhyp, EpiLon, EpiLat, STLon, STLat,
         velocity = _velocity(p, data["velocity"], *(z[:, None] for z in (ex, ey, sx, sy, r)))
         result[s] += source + site + p["intercept"] + q + velocity
     return np.exp(result.reshape(shape)), p["tau"], p["phi"]
+
+
+def _draw_gp(rng, mean, K_new, K_cross, K_train, noise, n):
+    """Draw jointly from a GP posterior, excluding the observation noise."""
+    K_train = K_train + noise * np.eye(len(K_train))
+    cov = K_new - K_cross @ np.linalg.solve(K_train, K_cross.T)
+    # The eigendecomposition allows repeated locations (singular covariance).
+    value, vector = np.linalg.eigh((cov + cov.T) / 2)
+    z = rng.standard_normal((n, len(mean)))
+    return mean + (z * np.sqrt(np.clip(value, 0, None))) @ vector.T
+
+
+def _draw_effect(rng, kind, p, data, lon, lat, n):
+    x, y, weights = data[kind].T
+
+    def kernel(x1, y1, x2, y2):
+        distance = np.hypot(x1[:, None] - x2, y1[:, None] - y2)
+        return p[kind + "_variance"] * np.exp(-distance / (2*p[kind + "_length_deg"]))
+
+    K_cross = kernel(lon, lat, x, y)
+    return _draw_gp(rng, K_cross @ weights, kernel(lon, lat, lon, lat), K_cross,
+                    kernel(x, y, x, y), p[kind + "_noise_variance"], n)
+
+
+def _draw_velocity(rng, p, data, ex, ey, sx, sy, r, n, neighbors=300, max_train=5000):
+    # The mean uses all training paths. The covariance uses the training paths
+    # most correlated with each scenario, which slightly overstates the variance.
+    train, weights = data["velocity"][:, :5], data["velocity"][:, 5]
+    new = np.column_stack([sx, sy, ex, ey, r])
+
+    def kernel(a, b):
+        x, y, u, v, d = a.T[:, :, None]
+        return _velocity_kernel(p, b, u, v, x, y, d)
+
+    K_cross = np.vstack([kernel(row[None], train) for row in new])
+    rank = np.full(len(train), len(train))
+    for row in K_cross:
+        order = np.argsort(-row)[:neighbors]
+        rank[order] = np.minimum(rank[order], np.arange(len(order)))
+    near = np.argsort(rank, kind="stable")[:min(np.sum(rank < neighbors), max_train)]
+    return _draw_gp(rng, K_cross @ weights, kernel(new, new), K_cross[:, near],
+                    kernel(train[near], train[near]), p["nugget-sigma"]**2, n)
+
+
+def _draw_cell(rng, t, data, paths, n):
+    # Use one joint posterior draw for all paths in a realization.
+    post = _spatial(t, "cell_draws")
+    total = len(post["intercept"])
+    rows = rng.permutation(total)[:n] if n <= total else rng.integers(total, size=n)
+    # Cells without training paths follow the prior N(0, sigma), truncated at -a17.
+    upper = -_ERG[t]["a17"]
+    sigma = np.broadcast_to(post["sigma"][rows, None, None], (n, *data["cell"].shape))
+    cell = rng.normal(0, sigma)
+    while np.any(bad := cell > upper):
+        cell[bad] = rng.normal(0, sigma[bad])
+    cell[:, data["occupied"]] = post["cell"][rows]
+    result = np.empty((n, len(paths)))
+    for k, path in enumerate(paths):
+        j, i, length = _cell_segments(data, *path)
+        result[:, k] = post["intercept"][rows] + cell[:, j, i] @ length
+    return result
+
+
+def sample_nonergodic(period, M, Rrup, Vs30, Zhyp, EpiLon, EpiLat, STLon, STLat,
+                      *, n_samples=500, seed=None):
+    """Draw spatially correlated realizations of the nonergodic median.
+
+    Return SA (g) and a dictionary with the source, site, cell and velocity
+    terms (natural log units). Each array has shape (n_samples, *input shape).
+    All scenarios in one call are sampled jointly. Different calls and periods
+    are independent.
+    """
+    t = _period(period)
+    p, data = _NON[t], _spatial(t)
+    args = _inputs(M, Rrup, Vs30, Zhyp, EpiLon, EpiLat, STLon, STLat)
+    shape = args[0].shape
+    r, ex, ey, sx, sy = (args[i].ravel() for i in (1, 4, 5, 6, 7))
+    rng = np.random.default_rng(seed)
+    terms = {
+        "source": _draw_effect(rng, "src", p, data, ex, ey, n_samples),
+        "site": _draw_effect(rng, "site", p, data, sx, sy, n_samples),
+        "cell": _draw_cell(rng, t, data, list(zip(ex, ey, sx, sy, r)), n_samples),
+        "velocity": _draw_velocity(rng, p, data, ex, ey, sx, sy, r, n_samples),
+    }
+    terms = {name: value.reshape(n_samples, *shape) for name, value in terms.items()}
+    return np.exp(_backbone(_ERG[t], *args[:4]) + sum(terms.values())), terms
