@@ -15,9 +15,12 @@ For predictions alone, install NumPy and keep `turkey_gmm.py` beside
 for nonergodic prediction at one period, including the precomputed GP weights.
 The residuals used to fit the model are not needed and are not included.
 
-- **Inputs** — period (s), moment magnitude, epicentral distance and depth (km),
-  and Vs30 (m/s). Nonergodic predictions also require distinct epicenter and
-  station coordinates within 24–45.3° E and 34–42.7° N.
+- **Inputs** — period (s), moment magnitude `M`, rupture distance `Rrup` (km),
+  `Vs30` (m/s) and hypocentral depth `Zhyp` (km). Nonergodic predictions also
+  require distinct epicenter and station coordinates within 24–45.3° E and
+  34–42.7° N.
+- **Depth** — `Zhyp` is the hypocentral depth, not the depth to the top of
+  rupture (Ztor). The depth term was fitted with hypocentral depth.
 - **Outputs** — median SA (g), between-event τ and within-event φ in natural
   log units. Nonergodic τ and φ exclude uncertainty in spatial effects.
   Nonergodic τ₀ uses the published values from Liu et al. (2026), Table 1.

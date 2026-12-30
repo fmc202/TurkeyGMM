@@ -1,4 +1,7 @@
-"""Regional ASK14 and nonergodic spectral acceleration for Türkiye."""
+"""Regional ASK14 and nonergodic spectral acceleration for Türkiye.
+
+Rrup is the rupture distance (km). Zhyp is the hypocentral depth (km), not Ztor.
+"""
 import csv
 from functools import lru_cache
 from pathlib import Path
@@ -38,22 +41,22 @@ def _inputs(*values):
     if any(not np.isfinite(a).all() for a in arrays):
         raise ValueError("Inputs must be finite.")
     if np.any(arrays[1] < 0) or np.any(arrays[2] <= 0) or np.any(arrays[3] < 0):
-        raise ValueError("Repi and depth must be nonnegative and Vs30 positive.")
+        raise ValueError("Rrup and Zhyp must be nonnegative and Vs30 positive.")
     return arrays
 
 
-def _backbone(p, M, Repi, Vs30, depth):
+def _backbone(p, M, Rrup, Vs30, Zhyp):
     m1, m2 = p["m1"], p["m2"]
     h = p["c4"] - (p["c4"] - 1) * np.clip(5 - M, 0, 1)
-    log_r = np.log(np.hypot(Repi, h))
+    log_r = np.log(np.hypot(Rrup, h))
     m = np.maximum(M, m2)
     slope = np.where(M < m1, p["a4"], p["a5"])
     small = np.minimum(M - m2, 0)
     magnitude = (slope * (m - m1) + p["a8"] * (8.5 - m)**2
                  + p["a6"] * small + p["a7"] * small**2
                  + (p["a2"] + p["a3"] * (m - m1)) * log_r)
-    rock = (p["a1"] + magnitude + p["a17"] * Repi
-            + p["a15"] * np.clip(depth / 20, 0, 1))
+    rock = (p["a1"] + magnitude + p["a17"] * Rrup
+            + p["a15"] * np.clip(Zhyp / 20, 0, 1))
     a, b, n, c = p["a10"], p["b"], p["n"], p["c"]
     v1, vl = p["V1"], p["V_lin"]
     sa1180 = np.exp(rock + (a + b*n) * np.log(min(1180, v1) / vl))
@@ -63,10 +66,10 @@ def _backbone(p, M, Repi, Vs30, depth):
     return rock + np.where(Vs30 >= vl, linear, nonlinear)
 
 
-def ergodic(period, M, Repi, Vs30, depth):
+def ergodic(period, M, Rrup, Vs30, Zhyp):
     """Return median SA (g), tau and phi (natural log units). Distances in km."""
     p = _ERG[_period(period)]
-    ln_sa = _backbone(p, *_inputs(M, Repi, Vs30, depth))
+    ln_sa = _backbone(p, *_inputs(M, Rrup, Vs30, Zhyp))
     return np.exp(ln_sa), p["tau"], p["phi"]
 
 
@@ -83,7 +86,7 @@ def _effect(kind, p, data, lon, lat, ids):
 
 
 def _cell(data, ex, ey, sx, sy, distance):
-    # Split the straight line at grid crossings. Scale each fraction by Repi.
+    # Split the straight line at grid crossings. Scale each fraction by Rrup.
     x, y = data["lon_edges"], data["lat_edges"]
     if not (x[0] <= ex <= x[-1] and x[0] <= sx <= x[-1]
             and y[0] <= ey <= y[-1] and y[0] <= sy <= y[-1]):
@@ -120,12 +123,12 @@ def _velocity(p, paths, ex, ey, sx, sy, r):
     return p["signal-sigma"]**2 * (kernel @ weights)
 
 
-def nonergodic(period, M, Repi, Vs30, depth, EpiLon, EpiLat, STLon, STLat,
+def nonergodic(period, M, Rrup, Vs30, Zhyp, EpiLon, EpiLat, STLon, STLat,
                *, eqid=None, stid=None):
     """Return median SA (g), tau and phi. Optional IDs reuse saved effects."""
     t = _period(period)
     p, data = _NON[t], _spatial(t)
-    args = _inputs(M, Repi, Vs30, depth, EpiLon, EpiLat, STLon, STLat)
+    args = _inputs(M, Rrup, Vs30, Zhyp, EpiLon, EpiLat, STLon, STLat)
     ln_sa = _backbone(_ERG[t], *args[:4])
     shape = ln_sa.shape
     ids = [None if k is None else np.broadcast_to(k, shape).ravel() for k in (eqid, stid)]

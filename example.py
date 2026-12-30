@@ -1,7 +1,7 @@
 from turkey_gmm import ergodic, nonergodic
 
-# Period in seconds, distances in km, Vs30 in m/s.
-scenario = dict(period=1.0, M=5.5, Repi=41.0, Vs30=450.0, depth=10.0)
+# Period in s, rupture distance Rrup and hypocentral depth Zhyp in km, Vs30 in m/s.
+scenario = dict(period=1.0, M=5.5, Rrup=41.0, Vs30=450.0, Zhyp=10.0)
 
 sa, tau, phi = ergodic(**scenario)
 
